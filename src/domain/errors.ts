@@ -13,3 +13,5 @@ export class CurrencyMismatchError extends DomainError {
         super(`Moedas diferentes: ${left} e ${right}`)
     }
 }
+
+export class InvalidLedgerEntryError extends DomainError {}
