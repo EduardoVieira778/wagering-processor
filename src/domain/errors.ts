@@ -5,13 +5,13 @@ export abstract class DomainError extends Error {
     }
 }
 
-export class InvalidMoneyError extends DomainError {
-}
-
 export class CurrencyMismatchError extends DomainError {
     constructor(left: string, right: string) {
         super(`Moedas diferentes: ${left} e ${right}`)
     }
 }
 
+export class InvalidMoneyError extends DomainError {}
 export class InvalidLedgerEntryError extends DomainError {}
+export class InsufficientFundsError extends DomainError {}
+export class InvalidWalletOperationError extends DomainError {}
