@@ -15,3 +15,5 @@ export class InvalidMoneyError extends DomainError {}
 export class InvalidLedgerEntryError extends DomainError {}
 export class InsufficientFundsError extends DomainError {}
 export class InvalidWalletOperationError extends DomainError {}
+export class InvalidTransactionStateError extends DomainError {}
+export class InvalidTransactionError extends DomainError {}
