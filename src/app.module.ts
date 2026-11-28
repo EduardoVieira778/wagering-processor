@@ -9,6 +9,7 @@ import { QueryService } from "./application/queries";
 import { WalletsController } from "./api/wallets.controller";
 import { WageringController } from "./api/wagering.controller";
 import { DomainExceptionFilter } from "./api/domain-exception.filter";
+import { MessagingService } from "./infrastructure/messaging.service";
 
 @Module({
   imports: [MikroOrmModule.forRoot(config)],
@@ -18,6 +19,7 @@ import { DomainExceptionFilter } from "./api/domain-exception.filter";
     { provide: SubmitTransactionUseCase, useFactory: (em: EntityManager) => new SubmitTransactionUseCase(em), inject: [EntityManager] },
     { provide: QueryService, useFactory: (em: EntityManager) => new QueryService(em), inject: [EntityManager] },
     { provide: APP_FILTER, useClass: DomainExceptionFilter },
+    MessagingService,
   ],
 })
 export class AppModule {}

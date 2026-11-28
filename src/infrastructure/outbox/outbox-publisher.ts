@@ -28,7 +28,7 @@ export class OutboxPublisher {
     let failed = 0;
 
     await this.em.fork().transactional(async (em) => {
-      const rows = await em.getConnection().execute<OutboxDbRow[]>(
+      const rows = await em.execute<OutboxDbRow[]>(
         `SELECT id, aggregate_id, event_type, payload, occurred_at, attempts, next_attempt_at, published_at
            FROM outbox_messages
           WHERE published_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= now())
@@ -54,13 +54,13 @@ export class OutboxPublisher {
             MessageDeduplicationId: msg.id,
           }));
           msg.markPublished(now);
-          await em.getConnection().execute(
+          await em.execute(
             `UPDATE outbox_messages SET published_at = ? WHERE id = ?`, [now, msg.id],
           );
           published++;
         } catch {
           msg.scheduleRetry(now);
-          await em.getConnection().execute(
+          await em.execute(
             `UPDATE outbox_messages SET attempts = ?, next_attempt_at = ? WHERE id = ?`,
             [msg.attempts, msg.nextAttemptAt, msg.id],
           );

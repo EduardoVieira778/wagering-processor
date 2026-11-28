@@ -17,6 +17,7 @@ import {
 } from "./mappers";
 import { OutboxMessage } from "../../domain/outbox-message";
 import { Money } from "../../domain/money";
+import { InboxMessage, InboxRef } from "../../domain/inbox-message";
 
 export class WalletRepository {
   constructor(private readonly em: EntityManager) { }
@@ -147,5 +148,37 @@ export class OutboxRepository {
       nextAttemptAt: msg.nextAttemptAt ?? null,
       publishedAt: msg.publishedAt ?? null,
     });
+  }
+}
+
+export class InboxRepository {
+  constructor(private readonly em: EntityManager) {}
+
+  async find(consumerName: string, messageId: string): Promise<InboxMessage | null> {
+    const rows = await this.em.execute<{
+      consumer_name: string; message_id: string; payload_hash: string;
+      received_at: Date; processed_at: Date | null;
+    }[]>(
+      `SELECT consumer_name, message_id, payload_hash, received_at, processed_at
+         FROM inbox_messages WHERE consumer_name = ? AND message_id = ?`,
+      [consumerName, messageId],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return InboxMessage.rehydrate({
+      messageId: r.message_id, consumerName: r.consumer_name, payloadHash: r.payload_hash,
+      receivedAt: new Date(r.received_at),
+      processedAt: r.processed_at ? new Date(r.processed_at) : undefined,
+    });
+  }
+
+  /** Registra a mensagem como processada. Idempotente (PK composta). */
+  async markProcessed(ref: InboxRef, at: Date): Promise<void> {
+    await this.em.execute(
+      `INSERT INTO inbox_messages (consumer_name, message_id, payload_hash, received_at, processed_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (consumer_name, message_id) DO NOTHING`,
+      [ref.consumerName, ref.messageId, ref.payloadHash, at, at],
+    );
   }
 }

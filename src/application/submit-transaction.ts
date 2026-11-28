@@ -15,8 +15,9 @@ import {
     IdempotencyConflictError, InsufficientFundsError, UnsupportedKindError, WalletNotFoundError,
 } from "../domain/errors";
 import {
-    WalletRepository, WagerTransactionRepository, LedgerRepository, OutboxRepository,
+    WalletRepository, WagerTransactionRepository, LedgerRepository, OutboxRepository, InboxRepository
 } from "../infrastructure/persistence/repositories";
+import { InboxRef } from "../domain/inbox-message";
 
 type ReferenceCheck =
     | { type: "ok"; reference: WagerTransaction }
@@ -48,7 +49,7 @@ export interface SubmitTransactionResult {
 export class SubmitTransactionUseCase {
     constructor(private readonly em: EntityManager) { }
 
-    async execute(input: SubmitTransactionInput): Promise<SubmitTransactionResult> {
+    async execute(input: SubmitTransactionInput, inbox?: InboxRef): Promise<SubmitTransactionResult> {
         // Validação de entrada (erros de DomainError => 400 na API)
         const kind = this.parseKind(input.kind);
         const money = Money.from(input.money);
@@ -71,7 +72,7 @@ export class SubmitTransactionUseCase {
         // 2) tenta processar; se perder a corrida da key, relê o vencedor
         try {
             return await this.em.fork().transactional((tem) =>
-                this.process(tem, input, kind, money, payloadHash),
+                this.process(tem, input, kind, money, payloadHash, inbox),
             );
         } catch (e) {
             if (e instanceof UniqueConstraintViolationException) {
@@ -86,6 +87,7 @@ export class SubmitTransactionUseCase {
     private async process(
         em: EntityManager, input: SubmitTransactionInput,
         kind: WagerTransactionKind, money: Money, payloadHash: string,
+        inbox?: InboxRef
     ): Promise<SubmitTransactionResult> {
         const wallets = new WalletRepository(em);
         const txs = new WagerTransactionRepository(em);
@@ -100,6 +102,7 @@ export class SubmitTransactionUseCase {
         const again = await txs.findByIdempotencyKey(input.idempotencyKey);
         if (again) {
             const saved = await txs.findResultingBalance(again.id);
+            await this.recordInbox(em, inbox);
             return this.toReplay(again, payloadHash, saved ?? wallet.balance);
         }
 
@@ -202,10 +205,18 @@ export class SubmitTransactionUseCase {
         await txs.setResultingBalance(tx.id, wallet.balance);
         for (const ev of events) outbox.insert(OutboxMessage.enqueue(ev));
 
+        for (const ev of events) outbox.insert(OutboxMessage.enqueue(ev));
+        await this.recordInbox(em, inbox);
+
         return {
             transactionId: tx.id, status: tx.status, failureCode: tx.failureCode,
             balance: wallet.balance.toJSON(), idempotentReplay: false,
         };
+    }
+
+    /** Grava a inbox na MESMA transação do dinheiro, ledger e outbox. */
+    private async recordInbox(em: EntityManager, inbox?: InboxRef): Promise<void> {
+        if (inbox) await new InboxRepository(em).markProcessed(inbox, new Date());
     }
 
     // ---------------------------------------------------------------- replay
