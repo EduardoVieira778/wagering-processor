@@ -1,10 +1,10 @@
 import { defineConfig } from "@mikro-orm/postgresql";
 import { Migrator } from "@mikro-orm/migrations";
+import { allSchemas } from "../infrastructure/persistence/schemas";
 
 export default defineConfig({
   clientUrl: process.env.DATABASE_URL,
-  entities: [], // o mapeamento das entidades entra na próxima etapa
-  discovery: { warnWhenNoEntities: false },
+  entities: allSchemas,
   extensions: [Migrator],
   migrations: {
     path: "./src/migrations",
