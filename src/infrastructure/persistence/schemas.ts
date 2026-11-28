@@ -31,6 +31,7 @@ export class WagerTransactionRow {
   processedAt!: Date | null;
   referenceAttempts!: number;
   nextReferenceAttemptAt!: Date | null;
+  resultingBalance!: string | null;
 }
 
 export class LedgerEntryRow {
@@ -108,6 +109,7 @@ export const WagerTransactionSchema = new EntitySchema<WagerTransactionRow>({
     processedAt: tsNull,
     referenceAttempts: { type: "number", columnType: "integer" },
     nextReferenceAttemptAt: tsNull,
+    resultingBalance: { type: "string", columnType: "numeric(19,2)", nullable: true },
   },
 });
 

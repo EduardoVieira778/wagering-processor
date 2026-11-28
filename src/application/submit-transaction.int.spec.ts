@@ -15,117 +15,128 @@ let orm: MikroORM;
 let useCase: SubmitTransactionUseCase;
 
 beforeAll(async () => {
-  orm = await MikroORM.init(config);
-  useCase = new SubmitTransactionUseCase(orm.em);
+    orm = await MikroORM.init(config);
+    useCase = new SubmitTransactionUseCase(orm.em);
 });
 afterAll(async () => { await orm.close(); });
 
 const brl = (a: string) => Money.from({ amount: a, currency: "BRL" });
 
 async function createWallet(balance = "100.00") {
-  const w = Wallet.open({ id: randomUUID(), playerId: randomUUID(), initialBalance: brl(balance) });
-  await orm.em.fork().transactional(async (em) => { new WalletRepository(em).insert(w); });
-  return { walletId: w.id, playerId: w.playerId, initial: balance };
+    const w = Wallet.open({ id: randomUUID(), playerId: randomUUID(), initialBalance: brl(balance) });
+    await orm.em.fork().transactional(async (em) => { new WalletRepository(em).insert(w); });
+    return { walletId: w.id, playerId: w.playerId, initial: balance };
 }
 
 function input(
-  w: { walletId: string; playerId: string },
-  o: Partial<SubmitTransactionInput> = {},
+    w: { walletId: string; playerId: string },
+    o: Partial<SubmitTransactionInput> = {},
 ): SubmitTransactionInput {
-  const ext = randomUUID();
-  return {
-    idempotencyKey: `prov:${ext}`, providerId: "prov", externalTransactionId: ext,
-    playerId: w.playerId, walletId: w.walletId, roundId: "r1", gameId: "g1",
-    kind: "BET", money: { amount: "80.00", currency: "BRL" }, ...o,
-  };
+    const ext = randomUUID();
+    return {
+        idempotencyKey: `prov:${ext}`, providerId: "prov", externalTransactionId: ext,
+        playerId: w.playerId, walletId: w.walletId, roundId: "r1", gameId: "g1",
+        kind: "BET", money: { amount: "80.00", currency: "BRL" }, ...o,
+    };
 }
 
 async function state(walletId: string, initial: string) {
-  const wallet = await new WalletRepository(orm.em.fork()).findById(walletId);
-  const sum = await new LedgerRepository(orm.em.fork()).sumForWallet(walletId);
-  const [{ n }] = await orm.em.getConnection().execute<{ n: number }[]>(
-    "SELECT count(*)::int AS n FROM wallet_ledger_entries WHERE wallet_id = ?", [walletId],
-  );
-  return {
-    balance: wallet!.balance.toString(),
-    entries: n,
-    // invariante: saldo == saldo inicial + soma do ledger
-    reconstructed: brl(initial).add(Money.from({ amount: sum.replace("-", ""), currency: "BRL" })
-      .negate().negate()).toString(),
-    sum,
-  };
+    const wallet = await new WalletRepository(orm.em.fork()).findById(walletId);
+    const sum = await new LedgerRepository(orm.em.fork()).sumForWallet(walletId);
+    const [{ n }] = await orm.em.getConnection().execute<{ n: number }[]>(
+        "SELECT count(*)::int AS n FROM wallet_ledger_entries WHERE wallet_id = ?", [walletId],
+    );
+    return {
+        balance: wallet!.balance.toString(),
+        entries: n,
+        // invariante: saldo == saldo inicial + soma do ledger
+        reconstructed: brl(initial).add(Money.from({ amount: sum.replace("-", ""), currency: "BRL" })
+            .negate().negate()).toString(),
+        sum,
+    };
 }
 
 describe("SubmitTransactionUseCase (concorrência, banco real)", () => {
-  it("a mesma aposta 50x em paralelo gera um único débito", async () => {
-    const w = await createWallet("100.00");
-    const same = input(w);
-    const results = await Promise.all(Array.from({ length: 50 }, () => useCase.execute(same)));
+    it("a mesma aposta 50x em paralelo gera um único débito", async () => {
+        const w = await createWallet("100.00");
+        const same = input(w);
+        const results = await Promise.all(Array.from({ length: 50 }, () => useCase.execute(same)));
 
-    expect(results.every((r) => r.status === S.Processed)).toBe(true);
-    expect(results.filter((r) => !r.idempotentReplay).length).toBe(1);
-    expect(new Set(results.map((r) => r.transactionId)).size).toBe(1);
+        expect(results.every((r) => r.status === S.Processed)).toBe(true);
+        expect(results.filter((r) => !r.idempotentReplay).length).toBe(1);
+        expect(new Set(results.map((r) => r.transactionId)).size).toBe(1);
 
-    const s = await state(w.walletId, w.initial);
-    expect(s.balance).toBe("20.00");
-    expect(s.entries).toBe(1);
-    expect(Number(s.sum)).toBe(-80);
-  });
+        const s = await state(w.walletId, w.initial);
+        expect(s.balance).toBe("20.00");
+        expect(s.entries).toBe(1);
+        expect(Number(s.sum)).toBe(-80);
+    });
 
-  it("cenário obrigatório: 100 BRL, duas apostas de 80 simultâneas", async () => {
-    const w = await createWallet("100.00");
-    const [a, b] = await Promise.all([useCase.execute(input(w)), useCase.execute(input(w))]);
-    const all = [a, b];
+    it("cenário obrigatório: 100 BRL, duas apostas de 80 simultâneas", async () => {
+        const w = await createWallet("100.00");
+        const [a, b] = await Promise.all([useCase.execute(input(w)), useCase.execute(input(w))]);
+        const all = [a, b];
 
-    expect(all.filter((r) => r.status === S.Processed).length).toBe(1);
-    const rejected = all.filter((r) => r.status === S.Rejected);
-    expect(rejected.length).toBe(1);
-    expect(rejected[0]!.failureCode).toBe(FailureCode.InsufficientFunds);
+        expect(all.filter((r) => r.status === S.Processed).length).toBe(1);
+        const rejected = all.filter((r) => r.status === S.Rejected);
+        expect(rejected.length).toBe(1);
+        expect(rejected[0]!.failureCode).toBe(FailureCode.InsufficientFunds);
 
-    const s = await state(w.walletId, w.initial);
-    expect(s.balance).toBe("20.00");
-    expect(s.entries).toBe(1);
-  });
+        const s = await state(w.walletId, w.initial);
+        expect(s.balance).toBe("20.00");
+        expect(s.entries).toBe(1);
+    });
 
-  it("apostas distintas na mesma wallet: nunca fica negativo", async () => {
-    const w = await createWallet("100.00");
-    const results = await Promise.all(
-      Array.from({ length: 30 }, () => useCase.execute(input(w, { money: { amount: "10.00", currency: "BRL" } }))),
-    );
-    expect(results.filter((r) => r.status === S.Processed).length).toBe(10);
-    const s = await state(w.walletId, w.initial);
-    expect(s.balance).toBe("0.00");
-    expect(s.entries).toBe(10);
-  });
+    it("apostas distintas na mesma wallet: nunca fica negativo", async () => {
+        const w = await createWallet("100.00");
+        const results = await Promise.all(
+            Array.from({ length: 30 }, () => useCase.execute(input(w, { money: { amount: "10.00", currency: "BRL" } }))),
+        );
+        expect(results.filter((r) => r.status === S.Processed).length).toBe(10);
+        const s = await state(w.walletId, w.initial);
+        expect(s.balance).toBe("0.00");
+        expect(s.entries).toBe(10);
+    });
 
-  it("wallets distintas em paralelo", async () => {
-    const wallets = await Promise.all(Array.from({ length: 10 }, () => createWallet("100.00")));
-    const results = await Promise.all(wallets.map((w) => useCase.execute(input(w))));
-    expect(results.every((r) => r.status === S.Processed)).toBe(true);
-  });
+    it("wallets distintas em paralelo", async () => {
+        const wallets = await Promise.all(Array.from({ length: 10 }, () => createWallet("100.00")));
+        const results = await Promise.all(wallets.map((w) => useCase.execute(input(w))));
+        expect(results.every((r) => r.status === S.Processed)).toBe(true);
+    });
 
-  it("mesma key com payload diferente é conflito, não replay", async () => {
-    const w = await createWallet("100.00");
-    const first = input(w);
-    await useCase.execute(first);
-    const changed = { ...first, money: { amount: "10.00", currency: "BRL" } };
-    await expect(useCase.execute(changed)).rejects.toThrow(IdempotencyConflictError);
-  });
+    it("mesma key com payload diferente é conflito, não replay", async () => {
+        const w = await createWallet("100.00");
+        const first = input(w);
+        await useCase.execute(first);
+        const changed = { ...first, money: { amount: "10.00", currency: "BRL" } };
+        await expect(useCase.execute(changed)).rejects.toThrow(IdempotencyConflictError);
+    });
 
-  it("LOSS não move saldo nem gera ledger", async () => {
-    const w = await createWallet("100.00");
-    const r = await useCase.execute(input(w, { kind: "LOSS" }));
-    expect(r.status).toBe(S.Processed);
-    const s = await state(w.walletId, w.initial);
-    expect(s.balance).toBe("100.00");
-    expect(s.entries).toBe(0);
-  });
+    it("LOSS não move saldo nem gera ledger", async () => {
+        const w = await createWallet("100.00");
+        const r = await useCase.execute(input(w, { kind: "LOSS" }));
+        expect(r.status).toBe(S.Processed);
+        const s = await state(w.walletId, w.initial);
+        expect(s.balance).toBe("100.00");
+        expect(s.entries).toBe(0);
+    });
 
-  it("grava o evento na outbox junto com a transação", async () => {
-    const w = await createWallet("100.00");
-    await useCase.execute(input(w));
-    const events = await orm.em.fork().find(OutboxMessageRow, { aggregateId: w.walletId });
-    expect(events.map((e) => e.eventType)).toEqual(["WalletBalanceChanged"]);
-    expect(events[0]!.publishedAt).toBeNull();
-  });
+    it("grava o evento na outbox junto com a transação", async () => {
+        const w = await createWallet("100.00");
+        await useCase.execute(input(w));
+        const events = await orm.em.fork().find(OutboxMessageRow, { aggregateId: w.walletId });
+        expect(events.map((e) => e.eventType)).toEqual(["WalletBalanceChanged"]);
+        expect(events[0]!.publishedAt).toBeNull();
+    });
+
+    it("replay devolve o saldo observado na época, não o atual", async () => {
+        const w = await createWallet("100.00");
+        const first = input(w, { money: { amount: "30.00", currency: "BRL" } });
+        const r1 = await useCase.execute(first);
+        await useCase.execute(input(w, { money: { amount: "20.00", currency: "BRL" } }));
+        const replay = await useCase.execute(first);
+        expect(r1.balance.amount).toBe("70.00");
+        expect(replay.idempotentReplay).toBe(true);
+        expect(replay.balance.amount).toBe("70.00");
+    });
 });

@@ -16,9 +16,10 @@ import {
   ledgerEntryToRowData,
 } from "./mappers";
 import { OutboxMessage } from "../../domain/outbox-message";
+import { Money } from "../../domain/money";
 
 export class WalletRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) { }
 
   /** Busca a wallet SEM travar (consultas). */
   async findById(id: string): Promise<Wallet | null> {
@@ -47,7 +48,7 @@ export class WalletRepository {
 }
 
 export class WagerTransactionRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) { }
 
   async findByIdempotencyKey(key: string): Promise<WagerTransaction | null> {
     const row = await this.em.findOne(WagerTransactionRow, { idempotencyKey: key });
@@ -72,6 +73,7 @@ export class WagerTransactionRepository {
       ...transactionToRowData(tx),
       referenceAttempts: 0,
       nextReferenceAttemptAt: null,
+      resultingBalance: null,
     });
   }
 
@@ -83,10 +85,22 @@ export class WagerTransactionRepository {
     row.referenceTransactionId = tx.referenceTransactionId ?? null;
     row.processedAt = tx.processedAt ?? null;
   }
+
+  async setResultingBalance(id: string, balance: Money): Promise<void> {
+    const row = await this.em.findOneOrFail(WagerTransactionRow, { id });
+    row.resultingBalance = balance.toString();
+  }
+
+  async findResultingBalance(id: string): Promise<Money | null> {
+    const row = await this.em.findOne(WagerTransactionRow, { id });
+    return row?.resultingBalance
+      ? Money.from({ amount: row.resultingBalance, currency: row.currency })
+      : null;
+  }
 }
 
 export class LedgerRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) { }
 
   insert(entry: WalletLedgerEntry): void {
     this.em.create(LedgerEntryRow, ledgerEntryToRowData(entry));
@@ -104,7 +118,7 @@ export class LedgerRepository {
 }
 
 export class OutboxRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) { }
 
   insert(msg: OutboxMessage): void {
     this.em.create(OutboxMessageRow, {

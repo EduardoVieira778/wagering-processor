@@ -91,7 +91,10 @@ export class SubmitTransactionUseCase {
 
         // Releitura sob o lock: outra transação pode ter acabado de gravar a mesma key.
         const again = await txs.findByIdempotencyKey(input.idempotencyKey);
-        if (again) return this.toReplay(again, payloadHash, wallet.balance);
+        if (again) {
+            const saved = await txs.findResultingBalance(again.id);
+            return this.toReplay(again, payloadHash, saved ?? wallet.balance);
+        }
 
         const now = new Date();
         const correlationId = input.correlationId ?? randomUUID();
@@ -113,8 +116,8 @@ export class SubmitTransactionUseCase {
 
         const events: IntegrationEvent<unknown>[] = [];
         const ctx = () => ({ eventId: randomUUID(), correlationId, causationId: tx.id, occurredAt: now });
-
         let txInserted = false;
+
         if (wallet.playerId !== input.playerId || wallet.currency !== money.currency) {
             tx.reject(FailureCode.WalletMismatch);
         } else if (!tx.affectsBalance()) {
@@ -126,7 +129,7 @@ export class SubmitTransactionUseCase {
                         ? wallet.debit({ entryId: randomUUID(), transactionId: tx.id, money, at: now })
                         : wallet.credit({ entryId: randomUUID(), transactionId: tx.id, money, at: now });
                 tx.markProcessed(undefined, now);
-                // A transação precisa existir antes do ledger (FK): inserimos e damos flush já.
+                // A transação precisa existir antes do ledger (FK): insere e dá flush já.
                 txs.insert(tx);
                 await em.flush();
                 txInserted = true;
@@ -163,6 +166,8 @@ export class SubmitTransactionUseCase {
         }
 
         if (!txInserted) txs.insert(tx);
+        await em.flush();
+        await txs.setResultingBalance(tx.id, wallet.balance);
         for (const ev of events) outbox.insert(OutboxMessage.enqueue(ev));
 
         return {
@@ -182,7 +187,8 @@ export class SubmitTransactionUseCase {
             (await txs.findByProviderExternalId(input.providerId, input.externalTransactionId));
         if (!found) return null;
         const wallet = await new WalletRepository(em).findById(found.walletId);
-        return this.toReplay(found, payloadHash, wallet!.balance);
+        const saved = await txs.findResultingBalance(found.id);
+        return this.toReplay(found, payloadHash, saved ?? wallet!.balance);
     }
 
     private toReplay(found: WagerTransaction, payloadHash: string, balance: Money): SubmitTransactionResult {
