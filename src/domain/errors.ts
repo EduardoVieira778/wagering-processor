@@ -20,3 +20,5 @@ export class InvalidTransactionError extends DomainError {}
 export class IdempotencyConflictError extends DomainError {}
 export class WalletNotFoundError extends DomainError {}
 export class UnsupportedKindError extends DomainError {}
+export class InvalidInputError extends DomainError {}
+export class WalletAlreadyExistsError extends DomainError {}
