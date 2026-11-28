@@ -5,6 +5,7 @@ import {
   UnsupportedKindError, IdempotencyConflictError, WalletAlreadyExistsError,
   WalletNotFoundError, TransactionNotFoundError,
 } from "../domain/errors";
+import { metrics, M } from "../observability/metrics";
 
 type ErrorClass = new (...args: never[]) => Error;
 
@@ -24,7 +25,7 @@ const NETWORK_CODES = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "57P01", "5330
 
 function isTransientInfra(e: unknown): boolean {
   if (e instanceof ConnectionException || e instanceof DeadlockException ||
-      e instanceof LockWaitTimeoutException) return true;
+    e instanceof LockWaitTimeoutException) return true;
   const code = (e as { code?: string } | null)?.code;
   return typeof code === "string" && NETWORK_CODES.includes(code);
 }
@@ -47,6 +48,9 @@ export class DomainExceptionFilter implements ExceptionFilter {
     }
     if (isTransientInfra(exception)) {
       this.logger.warn(`Falha transitória de infraestrutura: ${(exception as Error).message}`);
+      if (exception instanceof DeadlockException || exception instanceof LockWaitTimeoutException) {
+        metrics.inc(M.lockConflicts);
+      }
       res.setHeader("Retry-After", "1");
       res.status(503).json({
         error: "ServiceUnavailable", message: "Falha transitória; pode reenviar", retryable: true,

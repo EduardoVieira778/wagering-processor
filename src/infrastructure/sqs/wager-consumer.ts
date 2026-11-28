@@ -10,6 +10,7 @@ import { DomainError } from "../../domain/errors";
 import { InboxRef } from "../../domain/inbox-message";
 import { parseSubmitBody } from "../../api/validation";
 import { InboxRepository } from "../persistence/repositories";
+import { metrics, M } from "../../observability/metrics";
 
 class PermanentMessageError extends Error {}
 
@@ -92,10 +93,12 @@ export class WagerConsumer {
       if (permanent || receiveCount >= this.maxReceives) {
         this.logger.warn(`mensagem ${m.MessageId} -> DLQ (${permanent ? "permanente" : "tentativas esgotadas"}): ${reason}`);
         await this.sendToDlq(m, reason);
+        metrics.inc(M.dlq);
         await this.ack(m);
       } else {
         const delay = Math.min(2 ** receiveCount, 300); // backoff: 2s, 4s, 8s...
         this.logger.warn(`mensagem ${m.MessageId} falhou (tentativa ${receiveCount}); retry em ${delay}s`);
+        metrics.inc(M.retries);
         await this.changeVisibility(m, delay);
       }
     }

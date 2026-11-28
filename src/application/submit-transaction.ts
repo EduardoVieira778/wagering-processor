@@ -18,6 +18,8 @@ import {
     WalletRepository, WagerTransactionRepository, LedgerRepository, OutboxRepository, InboxRepository
 } from "../infrastructure/persistence/repositories";
 import { InboxRef } from "../domain/inbox-message";
+import { metrics, M } from "../observability/metrics";
+import { logEvent } from "../observability/logger";
 
 type ReferenceCheck =
     | { type: "ok"; reference: WagerTransaction }
@@ -67,17 +69,26 @@ export class SubmitTransactionUseCase {
 
         // 1) caminho rápido: já existe?
         const existing = await this.findExisting(input, payloadHash);
-        if (existing) return existing;
+        if (existing) { metrics.inc(M.duplicates); return existing; }
 
         // 2) tenta processar; se perder a corrida da key, relê o vencedor
+        const startedAt = Date.now();
         try {
-            return await this.em.fork().transactional((tem) =>
+            const result = await this.em.fork().transactional((tem) =>
                 this.process(tem, input, kind, money, payloadHash, inbox),
             );
+            metrics.observeLatency(Date.now() - startedAt);
+            if (result.idempotentReplay) metrics.inc(M.duplicates);
+            else metrics.inc(M.transactions, { status: result.status });
+            logEvent("info", "transação processada", {
+                correlationId: input.correlationId, transactionId: result.transactionId,
+                walletId: input.walletId, providerId: input.providerId,
+            });
+            return result;
         } catch (e) {
             if (e instanceof UniqueConstraintViolationException) {
                 const winner = await this.findExisting(input, payloadHash);
-                if (winner) return winner;
+                if (winner) { metrics.inc(M.duplicates); return winner; }
             }
             throw e;
         }

@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { EntityManager } from "@mikro-orm/postgresql";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { OutboxMessage } from "../../domain/outbox-message";
+import { metrics, M } from "../../observability/metrics";
 
 interface OutboxDbRow {
   id: string; aggregate_id: string; event_type: string; payload: Record<string, unknown>;
@@ -16,7 +17,7 @@ export class OutboxPublisher {
     private readonly sqs: SQSClient,
     private readonly queueUrl: string,
     private readonly batchSize = 20,
-  ) {}
+  ) { }
 
   /**
    * Pega um lote de mensagens vencidas, travando-as com SKIP LOCKED, publica e marca.
@@ -68,6 +69,9 @@ export class OutboxPublisher {
         }
       }
     });
+
+    metrics.set(M.outboxLag, await this.lagSeconds());
+    if (failed > 0) metrics.inc(M.retries, { source: "outbox" }, failed);
 
     return { published, failed };
   }
