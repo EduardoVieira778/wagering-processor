@@ -14,7 +14,9 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "lint": "oxlint --type-aware src/ test/",
-    "test": "bun test"
+    "test": "bun test",
+    "migrate:up": "bun run src/db/migrate.ts up",
+    "migrate:down": "bun run src/db/migrate.ts down"
   },
   "dependencies": {
     "@aws-sdk/client-sqs": "^3.1178.0",
