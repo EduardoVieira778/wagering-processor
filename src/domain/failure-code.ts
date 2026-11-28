@@ -10,4 +10,5 @@ export enum FailureCode {
     ReferenceNotProcessed = "REFERENCE_NOT_PROCESSED",    // referência rejeitada/falha
     WalletNotFound = "WALLET_NOT_FOUND",
     InternalError = "INTERNAL_ERROR",                     // usado em FAILED
+    WalletMismatch = "WALLET_MISMATCH", // playerId ou moeda não conferem com a wallet
 }

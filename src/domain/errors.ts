@@ -17,3 +17,6 @@ export class InsufficientFundsError extends DomainError {}
 export class InvalidWalletOperationError extends DomainError {}
 export class InvalidTransactionStateError extends DomainError {}
 export class InvalidTransactionError extends DomainError {}
+export class IdempotencyConflictError extends DomainError {}
+export class WalletNotFoundError extends DomainError {}
+export class UnsupportedKindError extends DomainError {}
