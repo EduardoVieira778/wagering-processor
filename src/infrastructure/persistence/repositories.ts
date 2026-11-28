@@ -97,6 +97,22 @@ export class WagerTransactionRepository {
       ? Money.from({ amount: row.resultingBalance, currency: row.currency })
       : null;
   }
+
+  /** Alguma transação PROCESSED já reverteu esta referência? */
+  async findReversal(referenceId: string): Promise<WagerTransaction | null> {
+    const row = await this.em.findOne(WagerTransactionRow, {
+      referenceTransactionId: referenceId,
+      status: "PROCESSED",
+    });
+    return row ? transactionToDomain(row) : null;
+  }
+
+  /** Agenda a próxima tentativa do worker de referências pendentes. */
+  async scheduleReferenceAttempt(id: string, attempts: number, nextAt: Date): Promise<void> {
+    const row = await this.em.findOneOrFail(WagerTransactionRow, { id });
+    row.referenceAttempts = attempts;
+    row.nextReferenceAttemptAt = nextAt;
+  }
 }
 
 export class LedgerRepository {

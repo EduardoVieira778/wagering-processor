@@ -6,8 +6,10 @@ import { WagerTransaction, WagerTransactionKind, WagerTransactionStatus } from "
 import { FailureCode } from "../domain/failure-code";
 import { computePayloadHash } from "../domain/payload-hash";
 import { OutboxMessage } from "../domain/outbox-message";
+import { LedgerDirection } from "../domain/ledger-entry";
 import {
-    WagerTransactionProcessed, WagerTransactionRejected, WalletBalanceChanged, IntegrationEvent,
+    WagerTransactionProcessed, WagerTransactionRejected, WalletBalanceChanged,
+    WagerTransactionPendingReference, IntegrationEvent,
 } from "../domain/events";
 import {
     IdempotencyConflictError, InsufficientFundsError, UnsupportedKindError, WalletNotFoundError,
@@ -15,6 +17,11 @@ import {
 import {
     WalletRepository, WagerTransactionRepository, LedgerRepository, OutboxRepository,
 } from "../infrastructure/persistence/repositories";
+
+type ReferenceCheck =
+    | { type: "ok"; reference: WagerTransaction }
+    | { type: "pending" }
+    | { type: "reject"; code: FailureCode };
 
 export interface SubmitTransactionInput {
     idempotencyKey: string;
@@ -123,28 +130,41 @@ export class SubmitTransactionUseCase {
         } else if (!tx.affectsBalance()) {
             tx.markProcessed(undefined, now); // LOSS: registra sem mover saldo
         } else {
-            try {
-                const entry =
-                    tx.ledgerDirectionFor() === "DEBIT"
-                        ? wallet.debit({ entryId: randomUUID(), transactionId: tx.id, money, at: now })
-                        : wallet.credit({ entryId: randomUUID(), transactionId: tx.id, money, at: now });
-                tx.markProcessed(undefined, now);
-                // A transação precisa existir antes do ledger (FK): insere e dá flush já.
-                txs.insert(tx);
-                await em.flush();
-                txInserted = true;
-                ledger.insert(entry);
-                await wallets.save(wallet);
-                events.push(
-                    WalletBalanceChanged.from(wallet.id, {
-                        walletId: wallet.id, transactionId: tx.id, direction: entry.direction,
-                        money: entry.money.toJSON(), balanceBefore: entry.balanceBefore.toJSON(),
-                        balanceAfter: entry.balanceAfter.toJSON(), walletVersion: wallet.version,
-                    }, ctx()),
-                );
-            } catch (e) {
-                if (!(e instanceof InsufficientFundsError)) throw e;
-                tx.reject(FailureCode.InsufficientFunds);
+            let reference: WagerTransaction | undefined;
+
+            if (tx.requiresReference()) {
+                const check = await this.checkReference(txs, tx);
+                if (check.type === "pending") tx.markPendingReference();
+                else if (check.type === "reject") tx.reject(check.code);
+                else reference = check.reference;
+            }
+
+            if (tx.status === WagerTransactionStatus.Pending) {
+                try {
+                    const direction = tx.ledgerDirectionFor(reference);
+                    const mv = { entryId: randomUUID(), transactionId: tx.id, money, at: now };
+                    const entry =
+                        direction === LedgerDirection.Debit ? wallet.debit(mv) : wallet.credit(mv);
+                    tx.markProcessed(reference?.id, now);
+                    // A transação precisa existir antes do ledger (FK): insere e dá flush já.
+                    txs.insert(tx);
+                    await em.flush();
+                    txInserted = true;
+                    ledger.insert(entry);
+                    await wallets.save(wallet);
+                    events.push(
+                        WalletBalanceChanged.from(wallet.id, {
+                            walletId: wallet.id, transactionId: tx.id, direction: entry.direction,
+                            money: entry.money.toJSON(), balanceBefore: entry.balanceBefore.toJSON(),
+                            balanceAfter: entry.balanceAfter.toJSON(), walletVersion: wallet.version,
+                        }, ctx()),
+                    );
+                } catch (e) {
+                    if (!(e instanceof InsufficientFundsError)) throw e;
+                    tx.reject(
+                        tx.requiresReference() ? FailureCode.ReversalWouldOverdraw : FailureCode.InsufficientFunds,
+                    );
+                }
             }
         }
 
@@ -163,10 +183,22 @@ export class SubmitTransactionUseCase {
                     failureCode: tx.failureCode!,
                 }, ctx()),
             );
+        } else if (tx.status === WagerTransactionStatus.PendingReference) {
+            events.push(
+                WagerTransactionPendingReference.from(tx.id, {
+                    transactionId: tx.id, walletId: wallet.id, providerId: tx.providerId,
+                    externalTransactionId: tx.externalTransactionId,
+                    referenceExternalTransactionId: tx.referenceExternalTransactionId!,
+                }, ctx()),
+            );
         }
 
         if (!txInserted) txs.insert(tx);
         await em.flush();
+        if (tx.status === WagerTransactionStatus.PendingReference) {
+            // primeira nova tentativa em 1s; o worker aplica o backoff nas seguintes
+            await txs.scheduleReferenceAttempt(tx.id, 0, new Date(now.getTime() + 1000));
+        }
         await txs.setResultingBalance(tx.id, wallet.balance);
         for (const ev of events) outbox.insert(OutboxMessage.enqueue(ev));
 
@@ -202,11 +234,43 @@ export class SubmitTransactionUseCase {
     }
 
     private parseKind(raw: string): WagerTransactionKind {
-        const allowed = [
-            WagerTransactionKind.Bet, WagerTransactionKind.Win, WagerTransactionKind.Loss,
-        ] as string[];
         if (raw === WagerTransactionKind.Opening) throw new UnsupportedKindError("OPENING é interno");
+        const allowed = Object.values(WagerTransactionKind).filter(
+            (k) => k !== WagerTransactionKind.Opening,
+        ) as string[];
         if (!allowed.includes(raw)) throw new UnsupportedKindError(`kind não suportado: ${raw}`);
         return raw as WagerTransactionKind;
+    }
+
+    /** Resolve e valida a referência de um REFUND/ROLLBACK. */
+    private async checkReference(
+        txs: WagerTransactionRepository, tx: WagerTransaction,
+    ): Promise<ReferenceCheck> {
+        const ref = await txs.findByProviderExternalId(tx.providerId, tx.referenceExternalTransactionId!);
+        if (!ref) return { type: "pending" };
+
+        if (
+            ref.walletId !== tx.walletId || ref.playerId !== tx.playerId ||
+            ref.roundId !== tx.roundId || ref.money.currency !== tx.money.currency
+        ) return { type: "reject", code: FailureCode.ReferenceMismatch };
+
+        const K = WagerTransactionKind;
+        const allowed = tx.kind === K.Refund ? [K.Bet] : [K.Bet, K.Win, K.Refund];
+        if (!allowed.includes(ref.kind)) return { type: "reject", code: FailureCode.InvalidReferenceKind };
+
+        if (
+            ref.status === WagerTransactionStatus.Pending ||
+            ref.status === WagerTransactionStatus.PendingReference
+        ) return { type: "pending" };
+        if (ref.status !== WagerTransactionStatus.Processed) {
+            return { type: "reject", code: FailureCode.ReferenceNotProcessed };
+        }
+
+        if (!ref.money.equals(tx.money)) {
+            return { type: "reject", code: FailureCode.ReversalAmountMismatch };
+        }
+        if (await txs.findReversal(ref.id)) return { type: "reject", code: FailureCode.AlreadyReversed };
+
+        return { type: "ok", reference: ref };
     }
 }

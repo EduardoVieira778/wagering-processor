@@ -139,4 +139,104 @@ describe("SubmitTransactionUseCase (concorrência, banco real)", () => {
         expect(replay.idempotentReplay).toBe(true);
         expect(replay.balance.amount).toBe("70.00");
     });
+
+      describe("REFUND e ROLLBACK", () => {
+    const money = (a: string) => ({ amount: a, currency: "BRL" });
+
+    async function bet(w: { walletId: string; playerId: string }, amount = "30.00", kind = "BET") {
+      const i = input(w, { kind, money: money(amount) });
+      const r = await useCase.execute(i);
+      return { i, r };
+    }
+    const reversal = (
+      w: { walletId: string; playerId: string }, kind: string, refExt: string, amount = "30.00",
+    ) => input(w, { kind, money: money(amount), referenceExternalTransactionId: refExt });
+
+    it("REFUND devolve o valor da BET", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w);
+      const r = await useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId));
+      expect(r.status).toBe(S.Processed);
+      expect(r.balance.amount).toBe("100.00");
+    });
+
+    it("REFUND duplicado (keys diferentes) é rejeitado: ALREADY_REVERSED", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w);
+      await useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId));
+      const r2 = await useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId));
+      expect(r2.status).toBe(S.Rejected);
+      expect(r2.failureCode).toBe(FailureCode.AlreadyReversed);
+      expect((await state(w.walletId, w.initial)).balance).toBe("100.00");
+    });
+
+    it("ROLLBACK após REFUND da mesma BET também é rejeitado", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w);
+      await useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId));
+      const r = await useCase.execute(reversal(w, "ROLLBACK", b.i.externalTransactionId));
+      expect(r.failureCode).toBe(FailureCode.AlreadyReversed);
+    });
+
+    it("dois REFUND simultâneos da mesma BET: só um credita", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w);
+      const results = await Promise.all([
+        useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId)),
+        useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId)),
+      ]);
+      expect(results.filter((r) => r.status === S.Processed).length).toBe(1);
+      expect((await state(w.walletId, w.initial)).balance).toBe("100.00");
+    });
+
+    it("ROLLBACK de uma WIN debita", async () => {
+      const w = await createWallet("100.00");
+      const win = await bet(w, "50.00", "WIN"); // saldo 150
+      const r = await useCase.execute(reversal(w, "ROLLBACK", win.i.externalTransactionId, "50.00"));
+      expect(r.status).toBe(S.Processed);
+      expect(r.balance.amount).toBe("100.00");
+    });
+
+    it("ROLLBACK que deixaria saldo negativo: REVERSAL_WOULD_OVERDRAW", async () => {
+      const w = await createWallet("0.00");
+      const win = await bet(w, "100.00", "WIN"); // saldo 100
+      await bet(w, "100.00", "BET"); // saldo 0
+      const r = await useCase.execute(reversal(w, "ROLLBACK", win.i.externalTransactionId, "100.00"));
+      expect(r.status).toBe(S.Rejected);
+      expect(r.failureCode).toBe(FailureCode.ReversalWouldOverdraw);
+      expect((await state(w.walletId, w.initial)).balance).toBe("0.00");
+    });
+
+    it("valor diferente da referência: REVERSAL_AMOUNT_MISMATCH", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w, "30.00");
+      const r = await useCase.execute(reversal(w, "REFUND", b.i.externalTransactionId, "10.00"));
+      expect(r.failureCode).toBe(FailureCode.ReversalAmountMismatch);
+    });
+
+    it("REFUND de uma WIN: INVALID_REFERENCE_KIND", async () => {
+      const w = await createWallet("100.00");
+      const win = await bet(w, "30.00", "WIN");
+      const r = await useCase.execute(reversal(w, "REFUND", win.i.externalTransactionId));
+      expect(r.failureCode).toBe(FailureCode.InvalidReferenceKind);
+    });
+
+    it("referência de outra rodada: REFERENCE_MISMATCH", async () => {
+      const w = await createWallet("100.00");
+      const b = await bet(w);
+      const r = await useCase.execute({
+        ...reversal(w, "REFUND", b.i.externalTransactionId), roundId: "outra-rodada",
+      });
+      expect(r.failureCode).toBe(FailureCode.ReferenceMismatch);
+    });
+
+    it("referência ausente: PENDING_REFERENCE sem mexer no saldo", async () => {
+      const w = await createWallet("100.00");
+      const r = await useCase.execute(reversal(w, "REFUND", "nao-existe-ainda"));
+      expect(r.status).toBe(S.PendingReference);
+      const s = await state(w.walletId, w.initial);
+      expect(s.balance).toBe("100.00");
+      expect(s.entries).toBe(0);
+    });
+  });
 });
