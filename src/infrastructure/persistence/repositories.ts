@@ -6,6 +6,7 @@ import {
   WalletRow,
   WagerTransactionRow,
   LedgerEntryRow,
+  OutboxMessageRow
 } from "./schemas";
 import {
   walletToDomain,
@@ -14,6 +15,7 @@ import {
   transactionToRowData,
   ledgerEntryToRowData,
 } from "./mappers";
+import { OutboxMessage } from "../../domain/outbox-message";
 
 export class WalletRepository {
   constructor(private readonly em: EntityManager) {}
@@ -98,5 +100,22 @@ export class LedgerRepository {
       [walletId],
     );
     return res[0]!.total;
+  }
+}
+
+export class OutboxRepository {
+  constructor(private readonly em: EntityManager) {}
+
+  insert(msg: OutboxMessage): void {
+    this.em.create(OutboxMessageRow, {
+      id: msg.id,
+      aggregateId: msg.aggregateId,
+      eventType: msg.eventType,
+      payload: msg.payload as Record<string, unknown>,
+      occurredAt: msg.occurredAt,
+      attempts: msg.attempts,
+      nextAttemptAt: msg.nextAttemptAt ?? null,
+      publishedAt: msg.publishedAt ?? null,
+    });
   }
 }
