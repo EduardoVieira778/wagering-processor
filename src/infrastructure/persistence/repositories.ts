@@ -114,6 +114,22 @@ export class WagerTransactionRepository {
     row.referenceAttempts = attempts;
     row.nextReferenceAttemptAt = nextAt;
   }
+
+    async getReferenceAttempts(id: string): Promise<number> {
+    const row = await this.em.findOneOrFail(WagerTransactionRow, { id });
+    return row.referenceAttempts;
+  }
+
+  /** IDs de PENDING_REFERENCE com próxima tentativa vencida (sem travar). */
+  async findDuePendingReference(limit: number): Promise<string[]> {
+    const rows = await this.em.execute<{ id: string }[]>(
+      `SELECT id FROM wager_transactions
+        WHERE status = 'PENDING_REFERENCE' AND next_reference_attempt_at <= now()
+        ORDER BY next_reference_attempt_at LIMIT ?`,
+      [limit],
+    );
+    return rows.map((r) => r.id);
+  }
 }
 
 export class LedgerRepository {

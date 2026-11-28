@@ -5,16 +5,18 @@ import { createSqsClient, ensureFifoQueue, queueArn } from "./sqs/sqs.client";
 import { WagerConsumer } from "./sqs/wager-consumer";
 import { OutboxPublisher } from "./outbox/outbox-publisher";
 import { OutboxWorker } from "./outbox/outbox-worker";
+import { PendingReferenceWorker } from "./pending-reference-worker";
 
 @Injectable()
 export class MessagingService implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private consumer?: WagerConsumer;
   private outboxWorker?: OutboxWorker;
+  private pendingWorker?: PendingReferenceWorker;
 
   constructor(
     @Inject(EntityManager) private readonly em: EntityManager,
     @Inject(SubmitTransactionUseCase) private readonly submit: SubmitTransactionUseCase,
-  ) {}
+  ) { }
 
   async onApplicationBootstrap(): Promise<void> {
     const sqs = createSqsClient();
@@ -31,11 +33,15 @@ export class MessagingService implements OnApplicationBootstrap, BeforeApplicati
     this.outboxWorker = new OutboxWorker(new OutboxPublisher(this.em, sqs, eventsUrl));
     this.consumer.start();
     this.outboxWorker.start();
+    this.pendingWorker = new PendingReferenceWorker(this.em, this.submit);
+    this.pendingWorker.start();
+
   }
 
   /** SIGTERM: para de pegar trabalho novo e conclui o que está em andamento. */
   async beforeApplicationShutdown(): Promise<void> {
     await this.consumer?.stop();
     await this.outboxWorker?.stop();
+    await this.pendingWorker?.stop();
   }
 }

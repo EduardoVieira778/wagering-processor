@@ -83,6 +83,82 @@ export class SubmitTransactionUseCase {
         }
     }
 
+    /**
+     * Reprocessa uma transação PENDING_REFERENCE. Devolve "waiting" se a referência
+     * ainda não está pronta, ou o status final se foi aplicada/rejeitada.
+     */
+    async retryPendingReference(transactionId: string, maxAttempts = 8): Promise<"waiting" | "done" | "skipped"> {
+        return this.em.fork().transactional(async (em) => {
+            const txs = new WagerTransactionRepository(em);
+            const wallets = new WalletRepository(em);
+            const ledger = new LedgerRepository(em);
+            const outbox = new OutboxRepository(em);
+
+            const probe = await txs.findById(transactionId);
+            if (!probe) return "skipped";
+            const wallet = await wallets.findByIdForUpdate(probe.walletId);
+            if (!wallet) return "skipped";
+
+            // Relê sob o lock: outro worker pode já ter resolvido.
+            const tx = await txs.findById(transactionId);
+            if (!tx || tx.status !== WagerTransactionStatus.PendingReference) return "skipped";
+
+            const now = new Date();
+            const correlationId = randomUUID();
+            const ctx = () => ({ eventId: randomUUID(), correlationId, causationId: tx.id, occurredAt: now });
+            const events: IntegrationEvent<unknown>[] = [];
+
+            const check = await this.checkReference(txs, tx);
+            if (check.type === "pending") {
+                const attempts = (await txs.getReferenceAttempts(tx.id)) + 1;
+                if (attempts < maxAttempts) {
+                    const delay = Math.min(1000 * 2 ** attempts, 5 * 60_000);
+                    await txs.scheduleReferenceAttempt(tx.id, attempts, new Date(now.getTime() + delay));
+                    return "waiting";
+                }
+                tx.reject(FailureCode.ReferenceNotFound);
+            } else if (check.type === "reject") {
+                tx.reject(check.code);
+            } else {
+                try {
+                    const direction = tx.ledgerDirectionFor(check.reference);
+                    const mv = { entryId: randomUUID(), transactionId: tx.id, money: tx.money, at: now };
+                    const entry = direction === LedgerDirection.Debit ? wallet.debit(mv) : wallet.credit(mv);
+                    tx.markProcessed(check.reference.id, now);
+                    ledger.insert(entry);
+                    await wallets.save(wallet);
+                    events.push(
+                        WalletBalanceChanged.from(wallet.id, {
+                            walletId: wallet.id, transactionId: tx.id, direction: entry.direction,
+                            money: entry.money.toJSON(), balanceBefore: entry.balanceBefore.toJSON(),
+                            balanceAfter: entry.balanceAfter.toJSON(), walletVersion: wallet.version,
+                        }, ctx()),
+                    );
+                } catch (e) {
+                    if (!(e instanceof InsufficientFundsError)) throw e;
+                    tx.reject(FailureCode.ReversalWouldOverdraw);
+                }
+            }
+
+            await txs.save(tx);
+            const finalStatus = tx.status as WagerTransactionStatus;
+            if (finalStatus === WagerTransactionStatus.Processed) {
+                events.push(WagerTransactionProcessed.from(tx.id, {
+                    transactionId: tx.id, walletId: wallet.id, providerId: tx.providerId,
+                    externalTransactionId: tx.externalTransactionId, kind: tx.kind, money: tx.money.toJSON(),
+                }, ctx()));
+            } else {
+                events.push(WagerTransactionRejected.from(tx.id, {
+                    transactionId: tx.id, walletId: wallet.id, providerId: tx.providerId,
+                    externalTransactionId: tx.externalTransactionId, kind: tx.kind, failureCode: tx.failureCode!,
+                }, ctx()));
+            }
+            await txs.setResultingBalance(tx.id, wallet.balance);
+            for (const ev of events) outbox.insert(OutboxMessage.enqueue(ev));
+            return "done";
+        });
+    }
+
     // ---------------------------------------------------------------- núcleo
     private async process(
         em: EntityManager, input: SubmitTransactionInput,
