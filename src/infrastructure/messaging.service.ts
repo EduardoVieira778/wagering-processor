@@ -40,6 +40,7 @@ export class MessagingService implements OnApplicationBootstrap, BeforeApplicati
 
   /** SIGTERM: para de pegar trabalho novo e conclui o que está em andamento. */
   async beforeApplicationShutdown(): Promise<void> {
+    console.log("shutdown: parando consumidor e workers");
     await this.consumer?.stop();
     await this.outboxWorker?.stop();
     await this.pendingWorker?.stop();

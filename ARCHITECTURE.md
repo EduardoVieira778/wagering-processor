@@ -130,3 +130,5 @@ Não implementada (não pontua; priorizei correção financeira, concorrência e
 - Trigger não bloqueia `TRUNCATE`.
 - Testes de multi-instância sobem só consumidor e workers (sem HTTP); a API é stateless e usa o mesmo use case.
 - Teste de carga não implementado.
+- O shutdown por sinal encerra com código de saída ≠ 0 (o Nest reemite o sinal após os hooks). O consumidor e os workers são parados antes disso.
+- Não há teste automatizado de SIGTERM gracioso; os testes de queda usam SIGKILL.
